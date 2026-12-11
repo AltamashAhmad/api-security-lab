@@ -1,0 +1,11 @@
+{
+  "name": "api-security-lab",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A booking API with five OWASP API Top 10 flaws, an exploit test for each, and the fix that blocks it.",
+  "license": "MIT",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test test/"
+  }
+}

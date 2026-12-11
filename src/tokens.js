@@ -34,4 +34,20 @@ function verifyUnsafe(token, secret) {
   return s === hmac(`${h}.${b}`, secret) ? payload : null;
 }
 
-module.exports = { sign, verifyUnsafe, decode, hmac, encode };
+// FIXED: the server decides the algorithm (HS256 only), the signature is compared in
+// constant time, and the token must carry an `exp` that is still in the future.
+function verify(token, secret, nowMs = Date.now()) {
+  const parts = String(token).split('.');
+  if (parts.length !== 3) return null;
+  const [h, b, s] = parts;
+  const header = decode(h);
+  if (!header || header.alg !== 'HS256') return null;
+  const expected = Buffer.from(hmac(`${h}.${b}`, secret));
+  const given = Buffer.from(s);
+  if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) return null;
+  const payload = decode(b);
+  if (!payload || typeof payload.exp !== 'number' || payload.exp * 1000 <= nowMs) return null;
+  return payload;
+}
+
+module.exports = { sign, verify, verifyUnsafe, decode, hmac, encode };

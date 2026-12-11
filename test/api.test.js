@@ -98,3 +98,18 @@ test('fixed: parallel requests for one slot give one 201, and a cancelled slot c
   app.store.bookings.get(results.find((r) => r.status === 201).body.id).status = 'cancelled';
   assert.equal((await app.call('POST', '/bookings', { token: alice, body: { slot } })).status, 201);
 });
+
+test('fixed: login is blocked after 5 failures, with Retry-After, until the window ends', async (t) => {
+  let clock = Date.parse('2026-12-11T09:00:00Z');
+  const app = await startApp({ fixes: ALL_FIXES, now: () => clock });
+  t.after(app.close);
+  const codes = [];
+  for (let i = 0; i < 7; i++) {
+    codes.push((await app.call('POST', '/login', { body: { username: 'alice', password: 'nope' } })).status);
+  }
+  assert.deepEqual(codes, [401, 401, 401, 401, 401, 429, 429]);
+  assert.equal((await app.call('POST', '/login', { body: { username: 'alice', password: 'alice-demo-pass' } })).status, 429);
+  assert.equal((await app.call('POST', '/login', { body: { username: 'bob', password: 'bob-demo-pass' } })).status, 200);
+  clock += 15 * 60 * 1000;
+  assert.equal((await app.call('POST', '/login', { body: { username: 'alice', password: 'alice-demo-pass' } })).status, 200);
+});

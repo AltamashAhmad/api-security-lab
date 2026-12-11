@@ -1,0 +1,113 @@
+// Booking API on plain node:http (no framework, so every security decision is in this file).
+//
+// createApp({ fixes }) builds the server. `fixes` is a list of fix names to switch on.
+// With no fixes the API has five deliberate flaws; the tests exploit each one, and
+// the fixes (added one per branch) block them.
+const http = require('node:http');
+const { createStore, checkPassword } = require('./store');
+const tokens = require('./tokens');
+
+const TOKEN_TTL_SECONDS = 15 * 60;
+const MAX_BODY_BYTES = 10 * 1024;
+
+function send(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size <= MAX_BODY_BYTES) chunks.push(c); // past the limit: keep reading, stop storing
+    });
+    req.on('end', () => {
+      if (size > MAX_BODY_BYTES) return reject(Object.assign(new Error('body too large'), { status: 413 }));
+      try {
+        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
+      } catch {
+        reject(Object.assign(new Error('invalid JSON'), { status: 400 }));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+// Stands in for a slow call made while booking (payment provider, database round trip).
+const holdPayment = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function createApp({ fixes = [], secret = 'dev-only-secret', now = () => Date.now(), paymentDelayMs = 10 } = {}) {
+  const fixed = new Set(fixes);
+  const store = createStore();
+
+  function currentUser(req) {
+    const header = req.headers.authorization || '';
+    if (!header.startsWith('Bearer ')) return null;
+    const payload = tokens.verifyUnsafe(header.slice(7), secret);
+    return payload && store.users.find((u) => u.id === payload.sub);
+  }
+
+  async function login(req, res) {
+    const { username, password } = await readJson(req);
+    const user = store.findUser(String(username));
+    if (!user || !checkPassword(String(password), user.password)) {
+      return send(res, 401, { error: 'wrong username or password' });
+    }
+    const exp = Math.floor(now() / 1000) + TOKEN_TTL_SECONDS;
+    return send(res, 200, { token: tokens.sign({ sub: user.id, role: user.role, exp }, secret) });
+  }
+
+  function getBooking(user, id, res) {
+    const booking = store.bookings.get(id);
+    if (!booking) return send(res, 404, { error: 'not found' });
+    return send(res, 200, booking);
+  }
+
+  async function updateBooking(user, id, req, res) {
+    const booking = store.bookings.get(id);
+    if (!booking) return send(res, 404, { error: 'not found' });
+    const changes = await readJson(req);
+    Object.assign(booking, changes);
+    return send(res, 200, booking);
+  }
+
+  async function createBooking(user, req, res) {
+    const { slot } = await readJson(req);
+    if (typeof slot !== 'string') return send(res, 400, { error: 'slot is required' });
+    if (store.slotTaken(slot)) return send(res, 409, { error: 'slot already booked' });
+    await holdPayment(paymentDelayMs);
+    const booking = { id: store.nextId++, userId: user.id, slot, guests: 2, note: '', price: 120, status: 'pending' };
+    store.bookings.set(booking.id, booking);
+    return send(res, 201, booking);
+  }
+
+  async function route(req, res) {
+    const { pathname } = new URL(req.url, 'http://localhost');
+
+    if (req.method === 'POST' && pathname === '/login') return login(req, res);
+
+    const user = currentUser(req);
+    if (!user) return send(res, 401, { error: 'login required' });
+
+    if (req.method === 'GET' && pathname === '/bookings') {
+      return send(res, 200, [...store.bookings.values()].filter((b) => b.userId === user.id));
+    }
+    if (req.method === 'POST' && pathname === '/bookings') return createBooking(user, req, res);
+
+    const m = pathname.match(/^\/bookings\/(\d+)$/);
+    if (m && req.method === 'GET') return getBooking(user, Number(m[1]), res);
+    if (m && req.method === 'PATCH') return updateBooking(user, Number(m[1]), req, res);
+
+    return send(res, 404, { error: 'not found' });
+  }
+
+  const server = http.createServer((req, res) => {
+    route(req, res).catch((err) => send(res, err.status || 500, { error: err.status ? err.message : 'server error' }));
+  });
+  server.store = store; // exposed for tests and the report script only
+  return server;
+}
+
+module.exports = { createApp, TOKEN_TTL_SECONDS };

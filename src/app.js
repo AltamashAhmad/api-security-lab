@@ -35,6 +35,21 @@ function readJson(req) {
   });
 }
 
+const EDITABLE_FIELDS = {
+  note: (v) => typeof v === 'string' && v.length <= 200,
+  guests: (v) => Number.isInteger(v) && v >= 1 && v <= 8,
+};
+
+// Returns an error message, or null when every field is allowed and valid.
+function checkEditableFields(changes) {
+  if (!changes || typeof changes !== 'object' || Array.isArray(changes)) return 'body must be a JSON object';
+  const notAllowed = Object.keys(changes).filter((k) => !Object.hasOwn(EDITABLE_FIELDS, k));
+  if (notAllowed.length) return `fields not allowed: ${notAllowed.join(', ')}`;
+  const invalid = Object.keys(changes).filter((k) => !EDITABLE_FIELDS[k](changes[k]));
+  if (invalid.length) return `invalid value for: ${invalid.join(', ')}`;
+  return null;
+}
+
 // Stands in for a slow call made while booking (payment provider, database round trip).
 const holdPayment = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -80,6 +95,12 @@ function createApp({ fixes = [], secret = 'dev-only-secret', now = () => Date.no
     const booking = findBookingFor(user, id);
     if (!booking) return send(res, 404, { error: 'not found' });
     const changes = await readJson(req);
+    if (fixed.has('massAssignment')) {
+      // FIX "massAssignment": customers may change only these fields, with checked values.
+      // status and price are changed by the payment flow, never by this route.
+      const problem = checkEditableFields(changes);
+      if (problem) return send(res, 400, { error: problem });
+    }
     Object.assign(booking, changes);
     return send(res, 200, booking);
   }

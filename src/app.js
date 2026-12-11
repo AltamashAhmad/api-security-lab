@@ -56,6 +56,7 @@ const holdPayment = (ms) => new Promise((r) => setTimeout(r, ms));
 function createApp({ fixes = [], secret = 'dev-only-secret', now = () => Date.now(), paymentDelayMs = 10 } = {}) {
   const fixed = new Set(fixes);
   const store = createStore();
+  const slotsBeingBooked = new Set(); // used by the race fix
 
   function currentUser(req) {
     const header = req.headers.authorization || '';
@@ -108,11 +109,30 @@ function createApp({ fixes = [], secret = 'dev-only-secret', now = () => Date.no
   async function createBooking(user, req, res) {
     const { slot } = await readJson(req);
     if (typeof slot !== 'string') return send(res, 400, { error: 'slot is required' });
-    if (store.slotTaken(slot)) return send(res, 409, { error: 'slot already booked' });
-    await holdPayment(paymentDelayMs);
+    if (!fixed.has('race')) {
+      // VULNERABLE: check, then wait, then insert. Requests that arrive during the wait
+      // all pass the check before any of them inserts (time-of-check to time-of-use).
+      if (store.slotTaken(slot)) return send(res, 409, { error: 'slot already booked' });
+      await holdPayment(paymentDelayMs);
+      return send(res, 201, insertBooking(user, slot));
+    }
+    // FIX "race": claim the slot before the first await. Node runs this check-and-claim
+    // without interruption, so only one request can hold a slot. (With Postgres the same
+    // job is done by a unique index on the slot or SELECT ... FOR UPDATE in a transaction.)
+    if (store.slotTaken(slot) || slotsBeingBooked.has(slot)) return send(res, 409, { error: 'slot already booked' });
+    slotsBeingBooked.add(slot);
+    try {
+      await holdPayment(paymentDelayMs);
+      return send(res, 201, insertBooking(user, slot));
+    } finally {
+      slotsBeingBooked.delete(slot);
+    }
+  }
+
+  function insertBooking(user, slot) {
     const booking = { id: store.nextId++, userId: user.id, slot, guests: 2, note: '', price: 120, status: 'pending' };
     store.bookings.set(booking.id, booking);
-    return send(res, 201, booking);
+    return booking;
   }
 
   async function route(req, res) {

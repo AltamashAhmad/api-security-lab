@@ -5,6 +5,7 @@
 // the fixes (added one per branch) block them.
 const http = require('node:http');
 const { createStore, checkPassword } = require('./store');
+const { createLoginLimiter } = require('./loginLimiter');
 const tokens = require('./tokens');
 
 const TOKEN_TTL_SECONDS = 15 * 60;
@@ -57,6 +58,7 @@ function createApp({ fixes = [], secret = 'dev-only-secret', now = () => Date.no
   const fixed = new Set(fixes);
   const store = createStore();
   const slotsBeingBooked = new Set(); // used by the race fix
+  const loginLimiter = createLoginLimiter({ maxFailures: 5, windowMs: 15 * 60 * 1000 });
 
   function currentUser(req) {
     const header = req.headers.authorization || '';
@@ -69,10 +71,22 @@ function createApp({ fixes = [], secret = 'dev-only-secret', now = () => Date.no
 
   async function login(req, res) {
     const { username, password } = await readJson(req);
+    // FIX "loginRateLimit": at most 5 failed logins per username and client address in a
+    // 15 minute window. Checked before the password hash, so blocked guesses cost no CPU.
+    const key = `${String(username).toLowerCase()}|${req.socket.remoteAddress}`;
+    if (fixed.has('loginRateLimit')) {
+      const waitSeconds = loginLimiter.blockedFor(key, now());
+      if (waitSeconds > 0) {
+        res.setHeader('Retry-After', String(waitSeconds));
+        return send(res, 429, { error: 'too many failed logins, try again later' });
+      }
+    }
     const user = store.findUser(String(username));
     if (!user || !checkPassword(String(password), user.password)) {
+      if (fixed.has('loginRateLimit')) loginLimiter.recordFailure(key, now());
       return send(res, 401, { error: 'wrong username or password' });
     }
+    if (fixed.has('loginRateLimit')) loginLimiter.reset(key);
     const exp = Math.floor(now() / 1000) + TOKEN_TTL_SECONDS;
     return send(res, 200, { token: tokens.sign({ sub: user.id, role: user.role, exp }, secret) });
   }

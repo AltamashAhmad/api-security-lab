@@ -50,3 +50,13 @@ test('oversized and malformed bodies are rejected', async (t) => {
   const bad = await fetch(`http://127.0.0.1:${port}/login`, { method: 'POST', body: '{not json' });
   assert.equal(bad.status, 400);
 });
+
+test('fixed: a customer gets 404 for another customer\'s booking, same as a missing one', async (t) => {
+  const app = await startApp({ fixes: ALL_FIXES });
+  t.after(app.close);
+  const bob = await app.login('bob');
+  const other = await app.call('GET', '/bookings/1', { token: bob });
+  const missing = await app.call('GET', '/bookings/999', { token: bob });
+  assert.equal(other.status, 404);
+  assert.deepEqual(other.body, missing.body);
+});

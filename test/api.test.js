@@ -60,3 +60,29 @@ test('fixed: a customer gets 404 for another customer\'s booking, same as a miss
   assert.equal(other.status, 404);
   assert.deepEqual(other.body, missing.body);
 });
+
+test('fixed: booking edits accept only note and guests, with valid values', async (t) => {
+  const app = await startApp({ fixes: ALL_FIXES });
+  t.after(app.close);
+  const alice = await app.login('alice');
+  const cases = [
+    [{ status: 'paid' }, 400],
+    [{ userId: 2 }, 400],
+    [{ __proto__: { isAdmin: true }, note: 'x' }, 200], // JSON.stringify drops __proto__, so only note arrives
+    [JSON.parse('{"__proto__": {"isAdmin": true}}'), 400],
+    [{ guests: 0 }, 400],
+    [{ guests: 2.5 }, 400],
+    [{ note: 'y'.repeat(201) }, 400],
+    [[1, 2], 400],
+    [{ guests: 4, note: 'ok' }, 200],
+  ];
+  for (const [body, status] of cases) {
+    const res = await app.call('PATCH', '/bookings/1', { token: alice, body });
+    assert.equal(res.status, status, JSON.stringify(body));
+  }
+  const stored = app.store.bookings.get(1);
+  assert.equal(stored.status, 'pending');
+  assert.equal(stored.price, 120);
+  assert.equal(stored.guests, 4);
+  assert.equal({}.isAdmin, undefined);
+});

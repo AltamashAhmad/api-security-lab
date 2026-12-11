@@ -86,3 +86,15 @@ test('fixed: booking edits accept only note and guests, with valid values', asyn
   assert.equal(stored.guests, 4);
   assert.equal({}.isAdmin, undefined);
 });
+
+test('fixed: parallel requests for one slot give one 201, and a cancelled slot can be booked again', async (t) => {
+  const app = await startApp({ fixes: ALL_FIXES, paymentDelayMs: 5 });
+  t.after(app.close);
+  const alice = await app.login('alice');
+  const slot = '2027-03-01T12:00';
+  const results = await Promise.all([1, 2, 3].map(() => app.call('POST', '/bookings', { token: alice, body: { slot } })));
+  assert.deepEqual(results.map((r) => r.status).sort(), [201, 409, 409]);
+  // cancelling frees the slot for a new booking
+  app.store.bookings.get(results.find((r) => r.status === 201).body.id).status = 'cancelled';
+  assert.equal((await app.call('POST', '/bookings', { token: alice, body: { slot } })).status, 201);
+});

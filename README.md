@@ -39,7 +39,7 @@ From `npm run report` (full table: [results/REPORT.md](results/REPORT.md)):
 
 ## Run it
 
-Node 20 or newer.
+Node 22 or newer.
 
 ```bash
 npm test                  # 26 tests: normal use, each exploit before and after its fix

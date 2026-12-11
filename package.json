@@ -4,8 +4,13 @@
   "private": true,
   "description": "A booking API with five OWASP API Top 10 flaws, an exploit test for each, and the fix that blocks it.",
   "license": "MIT",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "test": "node --test test/"
+    "test": "node --test \"test/*.test.js\"",
+    "report": "node attacks/report.js > results/REPORT.md && cat results/REPORT.md",
+    "start": "node src/server.js",
+    "start:vulnerable": "FIXES=none node src/server.js"
   }
 }

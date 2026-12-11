@@ -45,7 +45,9 @@ function createApp({ fixes = [], secret = 'dev-only-secret', now = () => Date.no
   function currentUser(req) {
     const header = req.headers.authorization || '';
     if (!header.startsWith('Bearer ')) return null;
-    const payload = tokens.verifyUnsafe(header.slice(7), secret);
+    const token = header.slice(7);
+    // FIX "token": strict verification instead of trusting the token's own header.
+    const payload = fixed.has('token') ? tokens.verify(token, secret, now()) : tokens.verifyUnsafe(token, secret);
     return payload && store.users.find((u) => u.id === payload.sub);
   }
 

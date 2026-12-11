@@ -1,0 +1,52 @@
+// Normal use of the API. These must pass with no fixes and with every fix on.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { startApp } = require('./helpers');
+const { ALL_FIXES } = require('../src/fixes');
+
+for (const [mode, fixes] of [['vulnerable', []], ['fixed', ALL_FIXES]]) {
+  test(`${mode}: normal booking flow works`, async (t) => {
+    const app = await startApp({ fixes });
+    t.after(app.close);
+
+    assert.equal((await app.call('POST', '/login', { body: { username: 'alice', password: 'wrong' } })).status, 401);
+    assert.equal((await app.call('GET', '/bookings')).status, 401);
+
+    const alice = await app.login('alice');
+    const mine = await app.call('GET', '/bookings', { token: alice });
+    assert.equal(mine.status, 200);
+    assert.deepEqual(mine.body.map((b) => b.id), [1, 3, 5]);
+
+    assert.equal((await app.call('GET', '/bookings/1', { token: alice })).status, 200);
+    assert.equal((await app.call('GET', '/bookings/999', { token: alice })).status, 404);
+
+    const edit = await app.call('PATCH', '/bookings/1', { token: alice, body: { note: 'window seat', guests: 3 } });
+    assert.equal(edit.status, 200);
+    assert.equal(edit.body.note, 'window seat');
+    assert.equal(edit.body.guests, 3);
+
+    const made = await app.call('POST', '/bookings', { token: alice, body: { slot: '2027-01-05T18:00' } });
+    assert.equal(made.status, 201);
+    assert.equal(made.body.userId, 1);
+    const again = await app.call('POST', '/bookings', { token: alice, body: { slot: '2027-01-05T18:00' } });
+    assert.equal(again.status, 409);
+  });
+
+  test(`${mode}: staff can read any booking`, async (t) => {
+    const app = await startApp({ fixes });
+    t.after(app.close);
+    const sara = await app.login('sara');
+    assert.equal((await app.call('GET', '/bookings/2', { token: sara })).status, 200);
+  });
+}
+
+test('oversized and malformed bodies are rejected', async (t) => {
+  const app = await startApp();
+  t.after(app.close);
+  const big = await app.call('POST', '/login', { body: { username: 'x'.repeat(20_000) } });
+  assert.equal(big.status, 413);
+
+  const port = app.server.address().port;
+  const bad = await fetch(`http://127.0.0.1:${port}/login`, { method: 'POST', body: '{not json' });
+  assert.equal(bad.status, 400);
+});

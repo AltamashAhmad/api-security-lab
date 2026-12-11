@@ -59,14 +59,23 @@ function createApp({ fixes = [], secret = 'dev-only-secret', now = () => Date.no
     return send(res, 200, { token: tokens.sign({ sub: user.id, role: user.role, exp }, secret) });
   }
 
-  function getBooking(user, id, res) {
+  // FIX "bola": one ownership check used by every route that takes a booking id.
+  // Someone else's booking gets the same 404 as a missing one, so ids can't be probed.
+  function findBookingFor(user, id) {
     const booking = store.bookings.get(id);
+    if (!booking) return null;
+    if (fixed.has('bola') && booking.userId !== user.id && user.role !== 'staff') return null;
+    return booking;
+  }
+
+  function getBooking(user, id, res) {
+    const booking = findBookingFor(user, id);
     if (!booking) return send(res, 404, { error: 'not found' });
     return send(res, 200, booking);
   }
 
   async function updateBooking(user, id, req, res) {
-    const booking = store.bookings.get(id);
+    const booking = findBookingFor(user, id);
     if (!booking) return send(res, 404, { error: 'not found' });
     const changes = await readJson(req);
     Object.assign(booking, changes);
